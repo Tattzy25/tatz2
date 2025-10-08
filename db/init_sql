@@ -1,0 +1,1059 @@
+-- ============================================
+-- LIFE INK (TaTTTy) - Complete Database Schema
+-- PostgreSQL Database for Neon
+-- ============================================
+
+-- Enable required extensions
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS "postgis"; -- For geolocation
+CREATE EXTENSION IF NOT EXISTS "pg_trgm"; -- For text search
+
+-- ============================================
+-- ENUMS
+-- ============================================
+
+CREATE TYPE user_role AS ENUM ('user', 'artist', 'admin');
+CREATE TYPE user_status AS ENUM ('active', 'suspended', 'deleted');
+CREATE TYPE booking_status AS ENUM ('pending', 'accepted', 'rejected', 'completed', 'cancelled');
+CREATE TYPE connection_status AS ENUM ('pending', 'accepted', 'rejected');
+CREATE TYPE message_type AS ENUM ('text', 'image', 'booking_request', 'system');
+CREATE TYPE order_status AS ENUM ('pending', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded');
+CREATE TYPE payment_status AS ENUM ('pending', 'completed', 'failed', 'refunded');
+CREATE TYPE generator_type AS ENUM ('life_story', 'couples', 'career', 'coverup', 'extend', 'swap', 'font', 'freestyle', 'ideas', 'weird');
+CREATE TYPE content_status AS ENUM ('draft', 'published', 'archived');
+CREATE TYPE notification_type AS ENUM ('message', 'booking', 'connection', 'review', 'system');
+
+-- ============================================
+-- CORE USER TABLES
+-- ============================================
+
+-- Users table (both regular users and artists)
+CREATE TABLE users (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    avatar_url TEXT,
+    role user_role DEFAULT 'user' NOT NULL,
+    status user_status DEFAULT 'active' NOT NULL,
+    email_verified BOOLEAN DEFAULT false,
+    phone VARCHAR(50),
+    bio TEXT,
+    
+    -- Location data
+    location_lat DECIMAL(10, 8),
+    location_lng DECIMAL(11, 8),
+    location_address TEXT,
+    location_city VARCHAR(100),
+    location_state VARCHAR(100),
+    location_zip_code VARCHAR(20),
+    location_country VARCHAR(100) DEFAULT 'USA',
+    
+    -- For geospatial queries
+    location_point GEOGRAPHY(Point, 4326),
+    
+    -- User preferences
+    preferences JSONB DEFAULT '{}',
+    
+    -- Credits/subscription
+    credits INTEGER DEFAULT 0,
+    subscription_tier VARCHAR(50) DEFAULT 'free',
+    subscription_expires_at TIMESTAMP WITH TIME ZONE,
+    
+    -- Timestamps
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    last_login_at TIMESTAMP WITH TIME ZONE
+);
+
+-- Artist-specific data
+CREATE TABLE artists (
+    id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    verified BOOLEAN DEFAULT false,
+    specialties TEXT[] DEFAULT '{}',
+    styles TEXT[] DEFAULT '{}',
+    years_experience INTEGER,
+    rating DECIMAL(3, 2) DEFAULT 0.00,
+    review_count INTEGER DEFAULT 0,
+    
+    -- Service area
+    service_radius INTEGER DEFAULT 25, -- in miles
+    
+    -- Pricing
+    hourly_rate DECIMAL(10, 2),
+    minimum_charge DECIMAL(10, 2),
+    consultation_fee DECIMAL(10, 2),
+    
+    -- Availability
+    availability JSONB DEFAULT '{}', -- {day: [{start: "09:00", end: "17:00"}]}
+    
+    -- Business info
+    business_name VARCHAR(255),
+    business_license VARCHAR(100),
+    instagram_handle VARCHAR(100),
+    website_url TEXT,
+    
+    -- Stats
+    total_bookings INTEGER DEFAULT 0,
+    completed_bookings INTEGER DEFAULT 0,
+    total_revenue DECIMAL(12, 2) DEFAULT 0.00,
+    response_time_minutes INTEGER DEFAULT 0, -- average response time
+    acceptance_rate DECIMAL(5, 2) DEFAULT 0.00,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Artist portfolio items
+CREATE TABLE portfolio_items (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    image_url TEXT NOT NULL,
+    style VARCHAR(100),
+    category VARCHAR(100),
+    tags TEXT[] DEFAULT '{}',
+    likes_count INTEGER DEFAULT 0,
+    views_count INTEGER DEFAULT 0,
+    featured BOOLEAN DEFAULT false,
+    display_order INTEGER DEFAULT 0,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- TATTOO DESIGN TABLES
+-- ============================================
+
+-- AI-generated tattoo designs
+CREATE TABLE designs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    generator_type generator_type NOT NULL,
+    
+    -- Generation inputs
+    prompt TEXT NOT NULL,
+    style_preferences JSONB DEFAULT '{}',
+    
+    -- Generated outputs
+    image_url TEXT,
+    ai_model VARCHAR(100),
+    generation_metadata JSONB DEFAULT '{}',
+    
+    -- User interaction
+    is_favorite BOOLEAN DEFAULT false,
+    is_public BOOLEAN DEFAULT false,
+    likes_count INTEGER DEFAULT 0,
+    views_count INTEGER DEFAULT 0,
+    downloads_count INTEGER DEFAULT 0,
+    
+    -- Status
+    status content_status DEFAULT 'draft',
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- User likes on designs
+CREATE TABLE design_likes (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    design_id UUID NOT NULL REFERENCES designs(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(design_id, user_id)
+);
+
+-- Design comments
+CREATE TABLE design_comments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    design_id UUID NOT NULL REFERENCES designs(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    parent_comment_id UUID REFERENCES design_comments(id) ON DELETE CASCADE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- CHAT & MESSAGING TABLES
+-- ============================================
+
+-- Conversations between users and artists
+CREATE TABLE conversations (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+    last_message_at TIMESTAMP WITH TIME ZONE,
+    user_unread_count INTEGER DEFAULT 0,
+    artist_unread_count INTEGER DEFAULT 0,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(user_id, artist_id)
+);
+
+-- Messages within conversations
+CREATE TABLE messages (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender_type user_role NOT NULL,
+    content TEXT,
+    message_type message_type DEFAULT 'text',
+    image_url TEXT,
+    booking_request_id UUID, -- References booking_requests if type is booking_request
+    read BOOLEAN DEFAULT false,
+    read_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- BOOKING & APPOINTMENT TABLES
+-- ============================================
+
+-- Booking requests
+CREATE TABLE booking_requests (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+    conversation_id UUID REFERENCES conversations(id) ON DELETE SET NULL,
+    
+    -- Booking details
+    requested_date DATE NOT NULL,
+    requested_time TIME NOT NULL,
+    duration_minutes INTEGER NOT NULL,
+    service VARCHAR(255) NOT NULL,
+    description TEXT,
+    design_reference_id UUID REFERENCES designs(id) ON DELETE SET NULL,
+    
+    -- Pricing
+    estimated_price DECIMAL(10, 2),
+    final_price DECIMAL(10, 2),
+    deposit_amount DECIMAL(10, 2),
+    deposit_paid BOOLEAN DEFAULT false,
+    
+    -- Status
+    status booking_status DEFAULT 'pending',
+    rejection_reason TEXT,
+    
+    -- Actual appointment time (if rescheduled)
+    confirmed_date DATE,
+    confirmed_time TIME,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- CONNECTION & FOLLOW TABLES
+-- ============================================
+
+-- Connection requests (users connecting with artists)
+CREATE TABLE connection_requests (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+    message TEXT,
+    status connection_status DEFAULT 'pending',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(user_id, artist_id)
+);
+
+-- User follows (for community features)
+CREATE TABLE follows (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    follower_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    following_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(follower_id, following_id),
+    CHECK (follower_id != following_id)
+);
+
+-- ============================================
+-- REVIEW & RATING TABLES
+-- ============================================
+
+-- Artist reviews
+CREATE TABLE reviews (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    booking_id UUID REFERENCES booking_requests(id) ON DELETE SET NULL,
+    rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+    title VARCHAR(255),
+    content TEXT,
+    images TEXT[] DEFAULT '{}',
+    helpful_count INTEGER DEFAULT 0,
+    verified_booking BOOLEAN DEFAULT false,
+    artist_response TEXT,
+    artist_responded_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(user_id, booking_id)
+);
+
+-- ============================================
+-- SHOP & PRODUCT TABLES
+-- ============================================
+
+-- Products
+CREATE TABLE products (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(255) NOT NULL,
+    slug VARCHAR(255) UNIQUE NOT NULL,
+    description TEXT,
+    short_description TEXT,
+    price DECIMAL(10, 2) NOT NULL,
+    sale_price DECIMAL(10, 2),
+    sku VARCHAR(100) UNIQUE,
+    
+    -- Inventory
+    stock_quantity INTEGER DEFAULT 0,
+    low_stock_threshold INTEGER DEFAULT 5,
+    in_stock BOOLEAN DEFAULT true,
+    
+    -- Images
+    images TEXT[] DEFAULT '{}',
+    featured_image TEXT,
+    
+    -- Categories & tags
+    category VARCHAR(100),
+    tags TEXT[] DEFAULT '{}',
+    
+    -- Product details
+    weight_oz DECIMAL(6, 2),
+    dimensions JSONB, -- {length, width, height}
+    
+    -- Status
+    status content_status DEFAULT 'draft',
+    featured BOOLEAN DEFAULT false,
+    
+    -- Stats
+    views_count INTEGER DEFAULT 0,
+    sales_count INTEGER DEFAULT 0,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Product variants (sizes, colors, etc.)
+CREATE TABLE product_variants (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    sku VARCHAR(100) UNIQUE,
+    price DECIMAL(10, 2),
+    stock_quantity INTEGER DEFAULT 0,
+    attributes JSONB DEFAULT '{}', -- {size: "M", color: "Black"}
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Orders
+CREATE TABLE orders (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    order_number VARCHAR(50) UNIQUE NOT NULL,
+    
+    -- Customer info (denormalized for guest checkout)
+    customer_email VARCHAR(255) NOT NULL,
+    customer_name VARCHAR(255) NOT NULL,
+    customer_phone VARCHAR(50),
+    
+    -- Shipping address
+    shipping_address_line1 TEXT NOT NULL,
+    shipping_address_line2 TEXT,
+    shipping_city VARCHAR(100) NOT NULL,
+    shipping_state VARCHAR(100) NOT NULL,
+    shipping_zip_code VARCHAR(20) NOT NULL,
+    shipping_country VARCHAR(100) DEFAULT 'USA',
+    
+    -- Billing address
+    billing_address_line1 TEXT,
+    billing_address_line2 TEXT,
+    billing_city VARCHAR(100),
+    billing_state VARCHAR(100),
+    billing_zip_code VARCHAR(20),
+    billing_country VARCHAR(100),
+    same_as_shipping BOOLEAN DEFAULT true,
+    
+    -- Pricing
+    subtotal DECIMAL(10, 2) NOT NULL,
+    shipping_cost DECIMAL(10, 2) DEFAULT 0.00,
+    tax_amount DECIMAL(10, 2) DEFAULT 0.00,
+    discount_amount DECIMAL(10, 2) DEFAULT 0.00,
+    total DECIMAL(10, 2) NOT NULL,
+    
+    -- Payment
+    payment_method VARCHAR(50),
+    payment_status payment_status DEFAULT 'pending',
+    payment_intent_id VARCHAR(255), -- Stripe payment intent
+    
+    -- Shipping
+    order_status order_status DEFAULT 'pending',
+    shipping_carrier VARCHAR(100),
+    tracking_number VARCHAR(255),
+    shipped_at TIMESTAMP WITH TIME ZONE,
+    delivered_at TIMESTAMP WITH TIME ZONE,
+    
+    -- Notes
+    customer_notes TEXT,
+    admin_notes TEXT,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Order items
+CREATE TABLE order_items (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+    variant_id UUID REFERENCES product_variants(id) ON DELETE SET NULL,
+    
+    -- Denormalized product data (in case product is deleted)
+    product_name VARCHAR(255) NOT NULL,
+    product_sku VARCHAR(100),
+    variant_name VARCHAR(255),
+    
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_price DECIMAL(10, 2) NOT NULL,
+    total_price DECIMAL(10, 2) NOT NULL,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Shopping cart
+CREATE TABLE cart_items (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    session_id VARCHAR(255), -- For guest users
+    product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    variant_id UUID REFERENCES product_variants(id) ON DELETE CASCADE,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(user_id, product_id, variant_id),
+    UNIQUE(session_id, product_id, variant_id),
+    CHECK (user_id IS NOT NULL OR session_id IS NOT NULL)
+);
+
+-- ============================================
+-- BLOG & CONTENT TABLES
+-- ============================================
+
+-- Blog posts
+CREATE TABLE blog_posts (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    author_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    title VARCHAR(255) NOT NULL,
+    slug VARCHAR(255) UNIQUE NOT NULL,
+    excerpt TEXT,
+    content TEXT NOT NULL,
+    featured_image TEXT,
+    
+    -- SEO
+    meta_title VARCHAR(255),
+    meta_description TEXT,
+    
+    -- Categories & tags
+    category VARCHAR(100),
+    tags TEXT[] DEFAULT '{}',
+    
+    -- Status
+    status content_status DEFAULT 'draft',
+    featured BOOLEAN DEFAULT false,
+    
+    -- Publishing
+    published_at TIMESTAMP WITH TIME ZONE,
+    
+    -- Stats
+    views_count INTEGER DEFAULT 0,
+    likes_count INTEGER DEFAULT 0,
+    comments_count INTEGER DEFAULT 0,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Blog comments
+CREATE TABLE blog_comments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    post_id UUID NOT NULL REFERENCES blog_posts(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    author_name VARCHAR(255) NOT NULL,
+    author_email VARCHAR(255),
+    content TEXT NOT NULL,
+    parent_comment_id UUID REFERENCES blog_comments(id) ON DELETE CASCADE,
+    approved BOOLEAN DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- CMS & ADMIN TABLES
+-- ============================================
+
+-- Page content (for CMS)
+CREATE TABLE pages (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    slug VARCHAR(255) UNIQUE NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    meta_description TEXT,
+    content JSONB NOT NULL DEFAULT '{}', -- Stores sections/blocks
+    status content_status DEFAULT 'draft',
+    template VARCHAR(100),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Navigation menus
+CREATE TABLE navigation_menus (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(100) UNIQUE NOT NULL,
+    location VARCHAR(100) NOT NULL, -- header, footer, sidebar
+    items JSONB NOT NULL DEFAULT '[]',
+    active BOOLEAN DEFAULT true,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Site settings
+CREATE TABLE site_settings (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    key VARCHAR(100) UNIQUE NOT NULL,
+    value JSONB NOT NULL,
+    category VARCHAR(100),
+    description TEXT,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Media library
+CREATE TABLE media (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    filename VARCHAR(255) NOT NULL,
+    original_filename VARCHAR(255) NOT NULL,
+    url TEXT NOT NULL,
+    mime_type VARCHAR(100) NOT NULL,
+    file_size INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    alt_text TEXT,
+    caption TEXT,
+    metadata JSONB DEFAULT '{}',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- NOTIFICATION TABLES
+-- ============================================
+
+-- User notifications
+CREATE TABLE notifications (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type notification_type NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    message TEXT NOT NULL,
+    link TEXT,
+    read BOOLEAN DEFAULT false,
+    read_at TIMESTAMP WITH TIME ZONE,
+    metadata JSONB DEFAULT '{}',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- ANALYTICS & TRACKING
+-- ============================================
+
+-- Activity logs
+CREATE TABLE activity_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    action VARCHAR(100) NOT NULL,
+    entity_type VARCHAR(100),
+    entity_id UUID,
+    metadata JSONB DEFAULT '{}',
+    ip_address INET,
+    user_agent TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Page views
+CREATE TABLE page_views (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    page_path VARCHAR(500) NOT NULL,
+    referrer TEXT,
+    session_id VARCHAR(255),
+    ip_address INET,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- ============================================
+-- INDEXES
+-- ============================================
+
+-- Users
+CREATE INDEX idx_users_email ON users(email);
+CREATE INDEX idx_users_role ON users(role);
+CREATE INDEX idx_users_status ON users(status);
+CREATE INDEX idx_users_location ON users USING GIST(location_point);
+
+-- Artists
+CREATE INDEX idx_artists_verified ON artists(verified);
+CREATE INDEX idx_artists_rating ON artists(rating DESC);
+CREATE INDEX idx_artists_specialties ON artists USING GIN(specialties);
+CREATE INDEX idx_artists_styles ON artists USING GIN(styles);
+
+-- Portfolio
+CREATE INDEX idx_portfolio_artist ON portfolio_items(artist_id);
+CREATE INDEX idx_portfolio_featured ON portfolio_items(featured, display_order);
+
+-- Designs
+CREATE INDEX idx_designs_user ON designs(user_id);
+CREATE INDEX idx_designs_type ON designs(generator_type);
+CREATE INDEX idx_designs_status ON designs(status);
+CREATE INDEX idx_designs_public ON designs(is_public) WHERE is_public = true;
+CREATE INDEX idx_designs_created ON designs(created_at DESC);
+
+-- Conversations & Messages
+CREATE INDEX idx_conversations_user ON conversations(user_id);
+CREATE INDEX idx_conversations_artist ON conversations(artist_id);
+CREATE INDEX idx_conversations_last_message ON conversations(last_message_at DESC);
+CREATE INDEX idx_messages_conversation ON messages(conversation_id, created_at DESC);
+CREATE INDEX idx_messages_sender ON messages(sender_id);
+CREATE INDEX idx_messages_unread ON messages(read) WHERE read = false;
+
+-- Bookings
+CREATE INDEX idx_bookings_user ON booking_requests(user_id);
+CREATE INDEX idx_bookings_artist ON booking_requests(artist_id);
+CREATE INDEX idx_bookings_status ON booking_requests(status);
+CREATE INDEX idx_bookings_date ON booking_requests(requested_date);
+
+-- Reviews
+CREATE INDEX idx_reviews_artist ON reviews(artist_id, created_at DESC);
+CREATE INDEX idx_reviews_user ON reviews(user_id);
+CREATE INDEX idx_reviews_rating ON reviews(rating);
+
+-- Products
+CREATE INDEX idx_products_slug ON products(slug);
+CREATE INDEX idx_products_status ON products(status);
+CREATE INDEX idx_products_category ON products(category);
+CREATE INDEX idx_products_featured ON products(featured) WHERE featured = true;
+
+-- Orders
+CREATE INDEX idx_orders_user ON orders(user_id);
+CREATE INDEX idx_orders_number ON orders(order_number);
+CREATE INDEX idx_orders_status ON orders(order_status);
+CREATE INDEX idx_orders_created ON orders(created_at DESC);
+
+-- Blog
+CREATE INDEX idx_blog_slug ON blog_posts(slug);
+CREATE INDEX idx_blog_author ON blog_posts(author_id);
+CREATE INDEX idx_blog_status ON blog_posts(status);
+CREATE INDEX idx_blog_published ON blog_posts(published_at DESC) WHERE status = 'published';
+CREATE INDEX idx_blog_category ON blog_posts(category);
+
+-- Notifications
+CREATE INDEX idx_notifications_user ON notifications(user_id, created_at DESC);
+CREATE INDEX idx_notifications_unread ON notifications(user_id) WHERE read = false;
+
+-- Full-text search indexes
+CREATE INDEX idx_designs_search ON designs USING GIN(to_tsvector('english', title || ' ' || description));
+CREATE INDEX idx_blog_search ON blog_posts USING GIN(to_tsvector('english', title || ' ' || content));
+CREATE INDEX idx_products_search ON products USING GIN(to_tsvector('english', name || ' ' || description));
+
+-- ============================================
+-- TRIGGERS FOR updated_at
+-- ============================================
+
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ language 'plpgsql';
+
+-- Apply to all tables with updated_at
+CREATE TRIGGER update_users_updated_at BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_artists_updated_at BEFORE UPDATE ON artists FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_portfolio_updated_at BEFORE UPDATE ON portfolio_items FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_designs_updated_at BEFORE UPDATE ON designs FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_conversations_updated_at BEFORE UPDATE ON conversations FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_bookings_updated_at BEFORE UPDATE ON booking_requests FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_connection_requests_updated_at BEFORE UPDATE ON connection_requests FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_reviews_updated_at BEFORE UPDATE ON reviews FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_products_updated_at BEFORE UPDATE ON products FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_orders_updated_at BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_blog_posts_updated_at BEFORE UPDATE ON blog_posts FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_pages_updated_at BEFORE UPDATE ON pages FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+-- ============================================
+-- TRIGGER FOR GEOLOCATION POINT
+-- ============================================
+
+CREATE OR REPLACE FUNCTION update_location_point()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.location_lat IS NOT NULL AND NEW.location_lng IS NOT NULL THEN
+        NEW.location_point = ST_SetSRID(ST_MakePoint(NEW.location_lng, NEW.location_lat), 4326)::geography;
+    END IF;
+    RETURN NEW;
+END;
+$$ language 'plpgsql';
+
+CREATE TRIGGER update_users_location_point 
+BEFORE INSERT OR UPDATE ON users 
+FOR EACH ROW EXECUTE FUNCTION update_location_point();
+
+-- ============================================
+-- TRIGGER FOR ARTIST RATING CALCULATION
+-- ============================================
+
+CREATE OR REPLACE FUNCTION update_artist_rating()
+RETURNS TRIGGER AS $$
+BEGIN
+    UPDATE artists
+    SET 
+        rating = (SELECT COALESCE(AVG(rating), 0) FROM reviews WHERE artist_id = NEW.artist_id),
+        review_count = (SELECT COUNT(*) FROM reviews WHERE artist_id = NEW.artist_id)
+    WHERE id = NEW.artist_id;
+    RETURN NEW;
+END;
+$$ language 'plpgsql';
+
+CREATE TRIGGER update_artist_rating_on_review 
+AFTER INSERT OR UPDATE OR DELETE ON reviews 
+FOR EACH ROW EXECUTE FUNCTION update_artist_rating();
+
+-- ============================================
+-- TRIGGER FOR CONVERSATION UNREAD COUNTS
+-- ============================================
+
+CREATE OR REPLACE FUNCTION update_conversation_unread()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.sender_type = 'user' THEN
+        UPDATE conversations 
+        SET artist_unread_count = artist_unread_count + 1,
+            last_message_at = NEW.created_at
+        WHERE id = NEW.conversation_id;
+    ELSE
+        UPDATE conversations 
+        SET user_unread_count = user_unread_count + 1,
+            last_message_at = NEW.created_at
+        WHERE id = NEW.conversation_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ language 'plpgsql';
+
+CREATE TRIGGER update_conversation_on_message 
+AFTER INSERT ON messages 
+FOR EACH ROW EXECUTE FUNCTION update_conversation_unread();
+
+-- ============================================
+-- ROW LEVEL SECURITY (RLS) POLICIES
+-- ============================================
+
+-- Enable RLS on all tables
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE artists ENABLE ROW LEVEL SECURITY;
+ALTER TABLE portfolio_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE designs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE design_likes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE design_comments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE conversations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE booking_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE connection_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE follows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE order_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE cart_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE blog_posts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE blog_comments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+
+-- Users: Users can read all active users, update only themselves
+CREATE POLICY "Users can view active users" ON users FOR SELECT USING (status = 'active');
+CREATE POLICY "Users can update own profile" ON users FOR UPDATE USING (auth.uid() = id);
+CREATE POLICY "Admins can do anything" ON users FOR ALL USING (
+    EXISTS (SELECT 1 FROM users WHERE id = auth.uid() AND role = 'admin')
+);
+
+-- Artists: Public can view verified artists, artists can update own profile
+CREATE POLICY "Anyone can view verified artists" ON artists FOR SELECT USING (verified = true);
+CREATE POLICY "Artists can update own profile" ON artists FOR UPDATE USING (auth.uid() = id);
+
+-- Portfolio: Public can view, artists can manage own
+CREATE POLICY "Anyone can view portfolio" ON portfolio_items FOR SELECT USING (true);
+CREATE POLICY "Artists can manage own portfolio" ON portfolio_items FOR ALL USING (auth.uid() = artist_id);
+
+-- Designs: Users can view public or own designs
+CREATE POLICY "Users can view public designs" ON designs FOR SELECT USING (is_public = true OR user_id = auth.uid());
+CREATE POLICY "Users can manage own designs" ON designs FOR ALL USING (user_id = auth.uid());
+
+-- Design Likes
+CREATE POLICY "Anyone can view likes" ON design_likes FOR SELECT USING (true);
+CREATE POLICY "Users can manage own likes" ON design_likes FOR ALL USING (user_id = auth.uid());
+
+-- Design Comments
+CREATE POLICY "Anyone can view comments" ON design_comments FOR SELECT USING (true);
+CREATE POLICY "Users can create comments" ON design_comments FOR INSERT WITH CHECK (user_id = auth.uid());
+CREATE POLICY "Users can update own comments" ON design_comments FOR UPDATE USING (user_id = auth.uid());
+CREATE POLICY "Users can delete own comments" ON design_comments FOR DELETE USING (user_id = auth.uid());
+
+-- Conversations: Participants can view and manage
+CREATE POLICY "Users can view own conversations" ON conversations FOR SELECT USING (
+    user_id = auth.uid() OR artist_id = auth.uid()
+);
+CREATE POLICY "Users can create conversations" ON conversations FOR INSERT WITH CHECK (
+    user_id = auth.uid() OR artist_id = auth.uid()
+);
+CREATE POLICY "Users can update own conversations" ON conversations FOR UPDATE USING (
+    user_id = auth.uid() OR artist_id = auth.uid()
+);
+
+-- Messages: Conversation participants can view and send
+CREATE POLICY "Users can view conversation messages" ON messages FOR SELECT USING (
+    EXISTS (
+        SELECT 1 FROM conversations 
+        WHERE id = messages.conversation_id 
+        AND (user_id = auth.uid() OR artist_id = auth.uid())
+    )
+);
+CREATE POLICY "Users can send messages" ON messages FOR INSERT WITH CHECK (sender_id = auth.uid());
+
+-- Bookings: Participants can view and manage
+CREATE POLICY "Users can view own bookings" ON booking_requests FOR SELECT USING (
+    user_id = auth.uid() OR artist_id = auth.uid()
+);
+CREATE POLICY "Users can create bookings" ON booking_requests FOR INSERT WITH CHECK (user_id = auth.uid());
+CREATE POLICY "Users can update own bookings" ON booking_requests FOR UPDATE USING (user_id = auth.uid());
+CREATE POLICY "Artists can update bookings for them" ON booking_requests FOR UPDATE USING (artist_id = auth.uid());
+
+-- Connection Requests
+CREATE POLICY "Users can view own connections" ON connection_requests FOR SELECT USING (
+    user_id = auth.uid() OR artist_id = auth.uid()
+);
+CREATE POLICY "Users can create connections" ON connection_requests FOR INSERT WITH CHECK (user_id = auth.uid());
+CREATE POLICY "Users can update own connections" ON connection_requests FOR UPDATE USING (user_id = auth.uid());
+CREATE POLICY "Artists can respond to connections" ON connection_requests FOR UPDATE USING (artist_id = auth.uid());
+
+-- Follows
+CREATE POLICY "Anyone can view follows" ON follows FOR SELECT USING (true);
+CREATE POLICY "Users can manage own follows" ON follows FOR ALL USING (follower_id = auth.uid());
+
+-- Reviews: Public can view, users can create, artists can respond
+CREATE POLICY "Anyone can view reviews" ON reviews FOR SELECT USING (true);
+CREATE POLICY "Users can create reviews" ON reviews FOR INSERT WITH CHECK (user_id = auth.uid());
+CREATE POLICY "Users can update own reviews" ON reviews FOR UPDATE USING (user_id = auth.uid());
+CREATE POLICY "Artists can respond to reviews" ON reviews FOR UPDATE USING (artist_id = auth.uid());
+
+-- Products: Public can view published products
+CREATE POLICY "Anyone can view published products" ON products FOR SELECT USING (status = 'published');
+CREATE POLICY "Admins can manage products" ON products FOR ALL USING (
+    EXISTS (SELECT 1 FROM users WHERE id = auth.uid() AND role = 'admin')
+);
+
+-- Orders: Users can view and create own orders
+CREATE POLICY "Users can view own orders" ON orders FOR SELECT USING (user_id = auth.uid());
+CREATE POLICY "Users can create orders" ON orders FOR INSERT WITH CHECK (user_id = auth.uid());
+CREATE POLICY "Admins can view all orders" ON orders FOR SELECT USING (
+    EXISTS (SELECT 1 FROM users WHERE id = auth.uid() AND role = 'admin')
+);
+
+-- Order Items: Users can view items from own orders
+CREATE POLICY "Users can view own order items" ON order_items FOR SELECT USING (
+    EXISTS (SELECT 1 FROM orders WHERE id = order_items.order_id AND user_id = auth.uid())
+);
+
+-- Cart Items: Users can manage own cart
+CREATE POLICY "Users can view own cart" ON cart_items FOR SELECT USING (user_id = auth.uid());
+CREATE POLICY "Users can manage own cart" ON cart_items FOR ALL USING (user_id = auth.uid());
+
+-- Blog Posts: Public can view published posts
+CREATE POLICY "Anyone can view published posts" ON blog_posts FOR SELECT USING (status = 'published');
+CREATE POLICY "Authors can manage own posts" ON blog_posts FOR ALL USING (author_id = auth.uid());
+CREATE POLICY "Admins can manage all posts" ON blog_posts FOR ALL USING (
+    EXISTS (SELECT 1 FROM users WHERE id = auth.uid() AND role = 'admin')
+);
+
+-- Blog Comments: Public can view approved comments
+CREATE POLICY "Anyone can view approved comments" ON blog_comments FOR SELECT USING (approved = true);
+CREATE POLICY "Users can create comments" ON blog_comments FOR INSERT WITH CHECK (user_id = auth.uid());
+CREATE POLICY "Users can update own comments" ON blog_comments FOR UPDATE USING (user_id = auth.uid());
+
+-- Notifications: Users can view and manage own notifications
+CREATE POLICY "Users can view own notifications" ON notifications FOR SELECT USING (user_id = auth.uid());
+CREATE POLICY "Users can update own notifications" ON notifications FOR UPDATE USING (user_id = auth.uid());
+
+-- ============================================
+-- FUNCTIONS FOR COMMON QUERIES
+-- ============================================
+
+-- Function to get nearby artists
+CREATE OR REPLACE FUNCTION get_nearby_artists(
+    user_lat DECIMAL,
+    user_lng DECIMAL,
+    radius_miles INTEGER DEFAULT 25,
+    min_rating DECIMAL DEFAULT 0
+)
+RETURNS TABLE (
+    artist_id UUID,
+    distance_miles DECIMAL
+) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT 
+        u.id,
+        (ST_Distance(
+            u.location_point,
+            ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography
+        ) / 1609.34)::DECIMAL AS distance -- Convert meters to miles
+    FROM users u
+    INNER JOIN artists a ON u.id = a.id
+    WHERE 
+        u.role = 'artist'
+        AND u.status = 'active'
+        AND a.verified = true
+        AND a.rating >= min_rating
+        AND ST_DWithin(
+            u.location_point,
+            ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography,
+            radius_miles * 1609.34 -- Convert miles to meters
+        )
+    ORDER BY distance;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Function to calculate artist stats
+CREATE OR REPLACE FUNCTION calculate_artist_stats(artist_uuid UUID)
+RETURNS TABLE (
+    total_bookings BIGINT,
+    completed_bookings BIGINT,
+    total_revenue DECIMAL,
+    avg_rating DECIMAL,
+    review_count BIGINT
+) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT 
+        COUNT(*) FILTER (WHERE status IN ('accepted', 'completed'))::BIGINT,
+        COUNT(*) FILTER (WHERE status = 'completed')::BIGINT,
+        COALESCE(SUM(final_price) FILTER (WHERE status = 'completed'), 0)::DECIMAL,
+        COALESCE(AVG(r.rating), 0)::DECIMAL,
+        COUNT(r.id)::BIGINT
+    FROM booking_requests br
+    LEFT JOIN reviews r ON r.artist_id = artist_uuid
+    WHERE br.artist_id = artist_uuid;
+END;
+$$ LANGUAGE plpgsql;
+
+-- ============================================
+-- INITIAL DATA
+-- ============================================
+
+-- Insert default site settings
+INSERT INTO site_settings (key, value, category, description) VALUES
+('site_name', '"Life Ink"', 'general', 'Site name'),
+('site_tagline', '"AI-Powered Tattoo Design Generator"', 'general', 'Site tagline'),
+('site_location', '"Los Angeles, California"', 'general', 'Business location'),
+('primary_color', '"#57f1d6"', 'theme', 'Primary brand color'),
+('background_color', '"#0C0C0D"', 'theme', 'Background color'),
+('credits_per_generation', '10', 'features', 'Credits required per AI generation'),
+('free_tier_credits', '50', 'features', 'Credits for free tier users'),
+('pro_tier_credits', '500', 'features', 'Credits for pro tier users');
+
+-- Insert default navigation
+INSERT INTO navigation_menus (name, location, items) VALUES
+('header', 'header', '[
+    {"label": "Home", "path": "/"},
+    {"label": "Features", "path": "/features"},
+    {"label": "Community", "path": "/community"},
+    {"label": "Blog", "path": "/blog"},
+    {"label": "Shop", "path": "/shop"}
+]'),
+('footer', 'footer', '[
+    {"label": "About", "path": "/about"},
+    {"label": "Contact", "path": "/contact"},
+    {"label": "Privacy", "path": "/privacy"},
+    {"label": "Terms", "path": "/terms"}
+]');
+
+-- ============================================
+-- VIEWS FOR COMMON QUERIES
+-- ============================================
+
+-- Active artists view
+CREATE VIEW active_artists AS
+SELECT 
+    u.id,
+    u.name,
+    u.email,
+    u.avatar_url,
+    u.location_city,
+    u.location_state,
+    u.location_lat,
+    u.location_lng,
+    a.verified,
+    a.specialties,
+    a.styles,
+    a.years_experience,
+    a.rating,
+    a.review_count,
+    a.hourly_rate,
+    a.service_radius
+FROM users u
+INNER JOIN artists a ON u.id = a.id
+WHERE u.status = 'active' AND a.verified = true;
+
+-- Public designs view
+CREATE VIEW public_designs AS
+SELECT 
+    d.id,
+    d.title,
+    d.description,
+    d.image_url,
+    d.generator_type,
+    d.likes_count,
+    d.views_count,
+    d.created_at,
+    u.name AS creator_name,
+    u.avatar_url AS creator_avatar
+FROM designs d
+INNER JOIN users u ON d.user_id = u.id
+WHERE d.is_public = true AND d.status = 'published';
+
+-- Published blog posts view
+CREATE VIEW published_posts AS
+SELECT 
+    bp.id,
+    bp.title,
+    bp.slug,
+    bp.excerpt,
+    bp.content,
+    bp.featured_image,
+    bp.category,
+    bp.tags,
+    bp.published_at,
+    bp.views_count,
+    bp.likes_count,
+    u.name AS author_name,
+    u.avatar_url AS author_avatar
+FROM blog_posts bp
+LEFT JOIN users u ON bp.author_id = u.id
+WHERE bp.status = 'published';
+
+-- ============================================
+-- END OF SCHEMA
+-- ============================================

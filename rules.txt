@@ -1,0 +1,93 @@
+The Golden Rules
+1. No Fake Anything
+
+No mock data, demo data, sample data, or placeholders
+No TODO comments, FIXME notes, or "implement later" markers
+No hardcoded fake values like "user123", "test@example.com", or "password123"
+No fake URLs like "example.com" or "localhost:3000" in production code
+
+2. Real Data Only
+
+All data must live in Neon database (our PostgreSQL database)
+All images must live in Vercel Blob storage
+Zero hardcoded arrays or objects pretending to be "data"
+Every database call must be real - no fake API responses
+
+3. Components From Approved Sources Only
+
+Use only SHADCN dashboard components: shadcn@latest add dashboard-01
+No random npm packages or UI libraries unless explicitly approved
+No custom components that recreate what SHADCN already provides
+
+4. Proper Project Structure Required
+Every project MUST have these folders:
+/components  - React components
+/utils       - Helper functions
+/services    - API calls and external services
+/hooks       - Custom React hooks
+/types       - TypeScript types/interfaces
+No dumping everything in one giant file.
+
+Banned Words & Patterns
+🚫 If you see these words, reject the code immediately:
+Fake Data Words:
+
+mock, mockup, demo, sample, placeholder, fake, dummy, test, example, temp, temporary
+
+Incomplete Code:
+
+TODO, FIXME, "implement this", "replace with actual", "coming soon"
+
+Fake Credentials:
+
+your-secret-key, api-key-here, replace-me, admin, secret, password123
+
+Dev Mode References:
+
+localhost, npm run dev, yarn dev, development mode, hot reload
+
+Lazy Fallbacks:
+
+|| 'Loading...', || 'Unknown', ?? 'Error' without proper error handling
+
+🚫 Banned Patterns:
+
+Fake numbers: user-123, id-999, count: 42
+Fake URLs: example.com, test.com, jsonplaceholder.typicode.com
+Empty error handling: catch(e) { } or catch(e) { console.log(e) }
+Monolithic files: Everything crammed into one 500+ line file
+Fake claims: Code that says "optimized" but isn't, "accessible" without ARIA labels
+
+
+
+❌ Bad Example:
+typescript// DON'T DO THIS
+const users = [
+  { id: 1, name: 'John Doe', email: 'john@example.com' }, // FAKE DATA
+  { id: 2, name: 'Jane Smith', email: 'jane@example.com' } // FAKE DATA
+];
+
+function getUser(id: number) {
+  return users.find(u => u.id === id) || null; // HARDCODED
+  // TODO: Connect to real database later
+}
+
+Review Checklist
+Before approving ANY code, ask these questions:
+
+Is all data coming from Neon or Vercel Blob? (not hardcoded)
+Are all components from SHADCN dashboard-01? (not custom/random)
+Is the folder structure proper? (/components, /utils, /services, etc.)
+Are there any TODO or FIXME comments? (remove them)
+Is error handling complete? (not just empty catch blocks)
+Are there any mock/demo/fake words? (remove them)
+Is this actually shippable to production TODAY? (yes or reject)
+
+Summary: The 3-Second Test
+Can this code ship to production RIGHT NOW without breaking or looking fake?
+
+If YES → Approve
+If NO → Reject and fix
+
+No excuses. No "I'll fix it later." No "it's just for testing."
+Every single line of code must be production-ready, period.
